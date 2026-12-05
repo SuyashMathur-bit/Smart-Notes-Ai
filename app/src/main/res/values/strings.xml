@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Smart Notes AI</string>
+    <string name="widget_name">Smart Notes Widget</string>
+    <string name="smart_notes_widget_description">Scrollable notes preview with customizable Edit, Add, and Voice quick action buttons.</string>
+    <string name="finance_listener_label">Smart Notes AI Expense Detector</string>
+</resources>

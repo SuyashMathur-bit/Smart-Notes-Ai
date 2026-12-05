@@ -1,0 +1,4 @@
+-keep class com.smartnotes.ai.data.local.** { *; }
+-keep class com.smartnotes.ai.widget.** { *; }
+-keep class com.smartnotes.ai.service.** { *; }
+-dontwarn androidx.glance.**
