@@ -14,10 +14,24 @@ val localProps = Properties().apply {
 val bixbyProxyUrl = (localProps.getProperty("BIXBY_PROXY_BASE_URL") ?: "")
     .trim()
     .trimEnd('/')
+val releaseStoreFilePath = localProps.getProperty("RELEASE_STORE_FILE")?.trim().orEmpty()
+val releaseStoreFile = if (releaseStoreFilePath.isNotEmpty()) rootProject.file(releaseStoreFilePath) else null
+val hasReleaseSigning = releaseStoreFile != null && releaseStoreFile.exists()
 
 android {
     namespace = "com.smartnotes.ai"
     compileSdk = 35
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = localProps.getProperty("RELEASE_STORE_PASSWORD") ?: ""
+                keyAlias = localProps.getProperty("RELEASE_KEY_ALIAS") ?: ""
+                keyPassword = localProps.getProperty("RELEASE_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
 
     defaultConfig {
         applicationId = "com.smartnotes.ai"
@@ -38,6 +52,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
