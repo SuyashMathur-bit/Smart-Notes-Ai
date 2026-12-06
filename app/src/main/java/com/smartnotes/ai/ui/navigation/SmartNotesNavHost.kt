@@ -67,6 +67,11 @@ fun SmartNotesNavHost(
                     onSearchQueryChange(q)
                     navController.navigate(Routes.NOTES)
                 }
+                deepLinkUri == "smartnotes://finance" -> {
+                    navController.navigate(Routes.FINANCE) {
+                        launchSingleTop = true
+                    }
+                }
             }
             onConsumeDeepLink()
         }

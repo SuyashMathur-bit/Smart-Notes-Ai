@@ -6,6 +6,13 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.net.Uri
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
@@ -15,6 +22,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.smartnotes.ai.MainActivity
+import com.smartnotes.ai.R
 import com.smartnotes.ai.SmartNotesApplication
 import com.smartnotes.ai.data.local.SmartNotesDatabase
 import com.smartnotes.ai.data.local.TransactionEntity
@@ -23,6 +31,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.text.NumberFormat
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -89,7 +99,11 @@ class FinanceNotificationListenerService : NotificationListenerService() {
 
         fun showCategoryActionNotification(context: Context, txn: TransactionEntity) {
             val notifId = txn.id.hashCode()
-            val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            val isPersonal = txn.ledger == "Personal Expense"
+            val accentColor = if (isPersonal) 0xFF1A73E8.toInt() else 0xFF16A34A.toInt()
+            val formattedAmount = formatAmount(txn.amount)
+
+            val openAppIntent = Intent(Intent.ACTION_VIEW, Uri.parse("smartnotes://finance"), context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
             val contentPendingIntent = PendingIntent.getActivity(
@@ -99,18 +113,35 @@ class FinanceNotificationListenerService : NotificationListenerService() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val expandedText = buildString {
+                append("${txn.merchant} · ${txn.paymentApp}")
+                append("\nAccount: ${txn.bankAccount}")
+                append("\nLedger: ${txn.ledger}")
+                append("\n\nSelect a category below to save.")
+            }
+
             val builder = NotificationCompat.Builder(
                 context,
                 SmartNotesApplication.CHANNEL_FINANCE_CATEGORIZE
             )
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("₹${txn.amount.toInt()} debited from ${txn.bankAccount}")
-                .setContentText("Tap a category below for ${txn.merchant} (${txn.ledger})")
+                .setSmallIcon(R.drawable.ic_notif_finance)
+                .setLargeIcon(createLedgerBadgeBitmap(isPersonal))
+                .setColor(accentColor)
+                .setSubText("${txn.ledger} · ${txn.paymentApp}")
+                .setContentTitle("₹$formattedAmount debited · ${txn.bankAccount}")
+                .setContentText("${txn.merchant} — Tap a category below")
+                .setStyle(
+                    NotificationCompat.BigTextStyle()
+                        .setBigContentTitle("₹$formattedAmount · ${txn.merchant}")
+                        .bigText(expandedText)
+                )
                 .setContentIntent(contentPendingIntent)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
 
-            val categories = if (txn.ledger == "Personal Expense") {
+            val categories = if (isPersonal) {
                 listOf("Food", "Shopping", "Other")
             } else {
                 listOf("Food", "Rent", "Electricity")
@@ -134,6 +165,51 @@ class FinanceNotificationListenerService : NotificationListenerService() {
 
             val manager = context.getSystemService(NotificationManager::class.java)
             manager.notify(notifId, builder.build())
+        }
+
+        private fun formatAmount(amount: Double): String {
+            val nf = NumberFormat.getNumberInstance(Locale("en", "IN")).apply {
+                minimumFractionDigits = if (amount % 1.0 == 0.0) 0 else 2
+                maximumFractionDigits = 2
+            }
+            return nf.format(amount)
+        }
+
+        private fun createLedgerBadgeBitmap(isPersonal: Boolean): Bitmap {
+            val size = 128
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+
+            val startColor = if (isPersonal) 0xFF2563EB.toInt() else 0xFF0D9488.toInt()
+            val endColor = if (isPersonal) 0xFF4F46E5.toInt() else 0xFF16A34A.toInt()
+
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, size.toFloat(), size.toFloat(),
+                    startColor, endColor,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            val cx = size / 2f
+            val cy = size / 2f
+            canvas.drawCircle(cx, cy, size * 0.46f, bgPaint)
+
+            val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 3f
+                color = 0x55FFFFFF
+            }
+            canvas.drawCircle(cx, cy, size * 0.43f, ringPaint)
+
+            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFFFFFFFF.toInt()
+                textSize = 58f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val textY = cy - (textPaint.descent() + textPaint.ascent()) / 2f
+            canvas.drawText("₹", cx, textY, textPaint)
+            return bitmap
         }
     }
 }
