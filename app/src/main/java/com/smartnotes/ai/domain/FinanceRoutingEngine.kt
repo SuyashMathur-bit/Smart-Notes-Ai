@@ -11,7 +11,8 @@ data class RoutingDecision(
     val ledger: String,
     val matchedBankName: String,
     val requiresCategoryPrompt: Boolean,
-    val defaultCategory: String
+    val defaultCategory: String,
+    val matchedRule: Boolean = false
 )
 
 data class ParsedBankNotification(
@@ -24,7 +25,8 @@ data class ParsedBankNotification(
     val transactionRef: String?,
     val ledger: String,
     val requiresCategoryPrompt: Boolean,
-    val defaultCategory: String
+    val defaultCategory: String,
+    val matchedRule: Boolean = false
 )
 
 data class CategoryBreakdownRow(
@@ -92,23 +94,59 @@ object FinanceRoutingEngine {
         rawTextOrBank: String,
         rules: List<BankRoutingRuleEntity>
     ): RoutingDecision {
-        val lower = rawTextOrBank.lowercase(Locale.ROOT)
-        for (rule in rules) {
-            if (lower.contains(rule.bankKeyword.lowercase(Locale.ROOT))) {
-                return RoutingDecision(
-                    ledger = rule.targetLedger,
-                    matchedBankName = rule.displayBankName,
-                    requiresCategoryPrompt = rule.requiresCategoryPrompt,
-                    defaultCategory = rule.defaultCategory
-                )
+        // Strip UPI VPA handles (e.g. @okicici, @kotak) so payee handles never override the debited bank.
+        val sanitized = rawTextOrBank
+            .lowercase(Locale.ROOT)
+            .replace(Regex("@[a-z0-9._-]+"), " ")
+
+        val bestMatch = rules
+            .mapNotNull { rule ->
+                val keyword = rule.bankKeyword.trim().lowercase(Locale.ROOT)
+                if (keyword.isEmpty()) return@mapNotNull null
+                val wordMatch = Regex("""\b${Regex.escape(keyword)}\b""").find(sanitized)
+                val index = wordMatch?.range?.first
+                    ?: if (keyword.length >= 4) sanitized.indexOf(keyword) else -1
+                if (index >= 0) index to rule else null
             }
+            .minByOrNull { it.first }
+            ?.second
+
+        if (bestMatch != null) {
+            return RoutingDecision(
+                ledger = bestMatch.targetLedger,
+                matchedBankName = bestMatch.displayBankName,
+                requiresCategoryPrompt = bestMatch.requiresCategoryPrompt,
+                defaultCategory = bestMatch.defaultCategory,
+                matchedRule = true
+            )
         }
         return RoutingDecision(
             ledger = "Personal Expense",
             matchedBankName = "Primary Bank",
             requiresCategoryPrompt = false,
-            defaultCategory = "Shopping"
+            defaultCategory = "Shopping",
+            matchedRule = false
         )
+    }
+
+    fun findDuplicateRecentTransaction(
+        amount: Double,
+        ledger: String,
+        transactionRef: String?,
+        recentTransactions: List<TransactionEntity>,
+        nowEpochMs: Long,
+        windowMs: Long = 120_000L
+    ): TransactionEntity? {
+        if (!transactionRef.isNullOrBlank()) {
+            recentTransactions.firstOrNull {
+                it.transactionRef.equals(transactionRef, ignoreCase = true)
+            }?.let { return it }
+        }
+        return recentTransactions.firstOrNull { existing ->
+            existing.ledger == ledger &&
+                kotlin.math.abs(existing.amount - amount) < 0.01 &&
+                kotlin.math.abs(nowEpochMs - existing.detectedAtEpochMs) <= windowMs
+        }
     }
 
     fun parseNotification(
@@ -147,7 +185,8 @@ object FinanceRoutingEngine {
             transactionRef = ref,
             ledger = routing.ledger,
             requiresCategoryPrompt = routing.requiresCategoryPrompt,
-            defaultCategory = routing.defaultCategory
+            defaultCategory = routing.defaultCategory,
+            matchedRule = routing.matchedRule
         )
     }
 

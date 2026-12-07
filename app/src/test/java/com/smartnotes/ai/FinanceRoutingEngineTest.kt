@@ -5,6 +5,8 @@ import com.smartnotes.ai.data.local.TransactionEntity
 import com.smartnotes.ai.domain.FinanceRoutingEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -91,5 +93,76 @@ class FinanceRoutingEngineTest {
         assertEquals("ICICI Bank", parsed.bankAccount)
         assertEquals("SWIGGY", parsed.merchant)
         assertTrue(parsed.requiresCategoryPrompt)
+        assertTrue(parsed.matchedRule)
+    }
+
+    @Test
+    fun unattributedPhonePeNotificationDoesNotMatchAnyBankRule() {
+        val phonePeGeneric = FinanceRoutingEngine.parseNotification(
+            rawText = "Paid ₹500 to Swiggy via PhonePe",
+            rules = defaultRules,
+            today = LocalDate.of(2026, 12, 7)
+        )
+        assertFalse(phonePeGeneric.matchedRule)
+    }
+
+    @Test
+    fun payeeUpiHandleNeverOverridesSourceBankInEitherDirection() {
+        val kotakToIciciHandle = FinanceRoutingEngine.parseNotification(
+            rawText = "Rs. 500 debited from Kotak Bank A/c XX4821 via PhonePe to shop@okicici",
+            rules = defaultRules,
+            today = LocalDate.of(2026, 12, 7)
+        )
+        assertTrue(kotakToIciciHandle.matchedRule)
+        assertEquals("Flat Expense", kotakToIciciHandle.ledger)
+        assertEquals("Kotak Mahindra Bank", kotakToIciciHandle.bankAccount)
+
+        val iciciToKotakHandle = FinanceRoutingEngine.parseNotification(
+            rawText = "Rs. 500 debited from ICICI Bank A/c XX1234 via PhonePe to flatowner@kotak",
+            rules = defaultRules,
+            today = LocalDate.of(2026, 12, 7)
+        )
+        assertTrue(iciciToKotakHandle.matchedRule)
+        assertEquals("Personal Expense", iciciToKotakHandle.ledger)
+        assertEquals("ICICI Bank", iciciToKotakHandle.bankAccount)
+    }
+
+    @Test
+    fun duplicateBankAndPhonePeAlertsWithinWindowAreDeduplicated() {
+        val now = 1_796_600_000_000L
+        val existing = listOf(
+            TransactionEntity(
+                id = "t1",
+                amount = 500.0,
+                bankAccount = "Kotak Mahindra Bank",
+                paymentApp = "PhonePe",
+                merchant = "Swiggy",
+                paidDateIso = "2026-12-07",
+                billingMonth = "2026-12",
+                ledger = "Flat Expense",
+                category = "Pending",
+                pendingCategorySelection = true,
+                detectedAtEpochMs = now - 15_000L,
+                transactionRef = null
+            )
+        )
+
+        val dupSameAmountSameLedger = FinanceRoutingEngine.findDuplicateRecentTransaction(
+            amount = 500.0,
+            ledger = "Flat Expense",
+            transactionRef = "5019283746",
+            recentTransactions = existing,
+            nowEpochMs = now
+        )
+        assertNotNull(dupSameAmountSameLedger)
+
+        val differentLedgerSameAmount = FinanceRoutingEngine.findDuplicateRecentTransaction(
+            amount = 500.0,
+            ledger = "Personal Expense",
+            transactionRef = "9999888877",
+            recentTransactions = existing,
+            nowEpochMs = now
+        )
+        assertNull(differentLedgerSameAmount)
     }
 }

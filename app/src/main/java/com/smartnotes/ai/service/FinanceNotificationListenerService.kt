@@ -31,6 +31,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.text.NumberFormat
 import java.util.Locale
 import java.util.UUID
@@ -39,6 +41,7 @@ import java.util.concurrent.TimeUnit
 class FinanceNotificationListenerService : NotificationListenerService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val insertMutex = Mutex()
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val notification = sbn?.notification ?: return
@@ -63,30 +66,53 @@ class FinanceNotificationListenerService : NotificationListenerService() {
             val dao = SmartNotesDatabase.getInstance(applicationContext).dao()
             val rules = dao.getBankRulesSnapshot()
             val parsed = FinanceRoutingEngine.parseNotification(combined, rules)
+            // Ignore unattributed UPI/merchant app alerts (e.g., PhonePe/GPay without bank name)
+            // so a Kotak payment never falls back into Personal Expense or double-counts ICICI.
+            if (!parsed.matchedRule) return@launch
             val amount = parsed.amount ?: return@launch
             if (amount <= 0.0) return@launch
 
             val ref = parsed.transactionRef
-            if (ref != null && dao.countTransactionsByRef(ref) > 0) return@launch
+            val nowMs = System.currentTimeMillis()
+            val createdEntity = insertMutex.withLock {
+                if (ref != null && dao.countTransactionsByRef(ref) > 0) {
+                    return@withLock null
+                }
+                val recent = dao.getRecentTransactionsSince(nowMs - 120_000L)
+                val duplicate = FinanceRoutingEngine.findDuplicateRecentTransaction(
+                    amount = amount,
+                    ledger = parsed.ledger,
+                    transactionRef = ref,
+                    recentTransactions = recent,
+                    nowEpochMs = nowMs
+                )
+                if (duplicate != null) {
+                    if (duplicate.transactionRef.isNullOrBlank() && !ref.isNullOrBlank()) {
+                        dao.updateTransaction(duplicate.copy(transactionRef = ref))
+                    }
+                    return@withLock null
+                }
 
-            val entity = TransactionEntity(
-                id = "txn-${UUID.randomUUID()}",
-                amount = amount,
-                bankAccount = parsed.bankAccount,
-                paymentApp = parsed.paymentApp,
-                merchant = parsed.merchant,
-                paidDateIso = parsed.paidDateIso,
-                billingMonth = parsed.billingMonth,
-                ledger = parsed.ledger,
-                category = if (parsed.requiresCategoryPrompt) "Pending" else parsed.defaultCategory,
-                pendingCategorySelection = parsed.requiresCategoryPrompt,
-                detectedAtEpochMs = System.currentTimeMillis(),
-                transactionRef = ref
-            )
-            dao.upsertTransaction(entity)
+                val entity = TransactionEntity(
+                    id = "txn-${UUID.randomUUID()}",
+                    amount = amount,
+                    bankAccount = parsed.bankAccount,
+                    paymentApp = parsed.paymentApp,
+                    merchant = parsed.merchant,
+                    paidDateIso = parsed.paidDateIso,
+                    billingMonth = parsed.billingMonth,
+                    ledger = parsed.ledger,
+                    category = if (parsed.requiresCategoryPrompt) "Pending" else parsed.defaultCategory,
+                    pendingCategorySelection = parsed.requiresCategoryPrompt,
+                    detectedAtEpochMs = nowMs,
+                    transactionRef = ref
+                )
+                dao.upsertTransaction(entity)
+                entity
+            } ?: return@launch
 
             if (parsed.requiresCategoryPrompt) {
-                showCategoryActionNotification(applicationContext, entity)
+                showCategoryActionNotification(applicationContext, createdEntity)
             }
         }
     }

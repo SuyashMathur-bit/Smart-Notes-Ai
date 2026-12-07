@@ -80,6 +80,9 @@ interface SmartNotesDao {
     @Query("SELECT COUNT(*) FROM transactions WHERE transactionRef = :ref")
     suspend fun countTransactionsByRef(ref: String): Int
 
+    @Query("SELECT * FROM transactions WHERE detectedAtEpochMs >= :sinceEpochMs ORDER BY detectedAtEpochMs DESC")
+    suspend fun getRecentTransactionsSince(sinceEpochMs: Long): List<TransactionEntity>
+
     @Query("DELETE FROM transactions WHERE id = :txnId")
     suspend fun deleteTransactionById(txnId: String)
 
