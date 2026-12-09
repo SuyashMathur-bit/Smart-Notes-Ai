@@ -151,7 +151,8 @@ class SmartNotesViewModel(
         ledger: String,
         category: String,
         billingMonth: String,
-        paidDateIso: String = LocalDate.now().toString()
+        paidDateIso: String = LocalDate.now().toString(),
+        note: String = ""
     ) {
         viewModelScope.launch {
             val rules = repository.getBankRulesSnapshot()
@@ -169,7 +170,8 @@ class SmartNotesViewModel(
                     ledger = ledger,
                     category = category,
                     pendingCategorySelection = false,
-                    detectedAtEpochMs = System.currentTimeMillis()
+                    detectedAtEpochMs = System.currentTimeMillis(),
+                    note = note.trim()
                 )
             )
         }
@@ -178,6 +180,12 @@ class SmartNotesViewModel(
     fun updateTransaction(txn: TransactionEntity) {
         viewModelScope.launch {
             repository.updateTransaction(txn)
+        }
+    }
+
+    fun updateTransactionNote(txn: TransactionEntity, note: String) {
+        viewModelScope.launch {
+            repository.updateTransaction(txn.copy(note = note.trim()))
         }
     }
 

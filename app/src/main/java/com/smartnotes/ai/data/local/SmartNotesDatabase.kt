@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
         DocumentEntity::class,
         SmartFolderRuleEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SmartNotesDatabase : RoomDatabase() {
@@ -39,6 +39,14 @@ abstract class SmartNotesDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE transactions ADD COLUMN note TEXT NOT NULL DEFAULT ''"
+                )
+            }
+        }
+
         fun getInstance(context: Context): SmartNotesDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -46,7 +54,7 @@ abstract class SmartNotesDatabase : RoomDatabase() {
                     SmartNotesDatabase::class.java,
                     "smart_notes_ai.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .addCallback(SeedDatabaseCallback(context.applicationContext))
                     .fallbackToDestructiveMigration()
                     .build()

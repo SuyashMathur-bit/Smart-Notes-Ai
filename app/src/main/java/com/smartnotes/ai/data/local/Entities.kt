@@ -55,7 +55,8 @@ data class TransactionEntity(
     val category: String,
     val pendingCategorySelection: Boolean = false,
     val detectedAtEpochMs: Long,
-    val transactionRef: String? = null
+    val transactionRef: String? = null,
+    val note: String = ""
 )
 
 @Entity(tableName = "bank_routing_rules")

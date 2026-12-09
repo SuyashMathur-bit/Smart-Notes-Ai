@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.AlertDialog
@@ -41,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -79,6 +81,7 @@ fun FinanceScreen(
     var formAmount by remember { mutableStateOf("") }
     var formCategory by remember { mutableStateOf("Electricity") }
     var formBillingMonth by remember { mutableStateOf("") }
+    var formNote by remember { mutableStateOf("") }
 
     val personalAccount = bankRules.firstOrNull { it.targetLedger == "Personal Expense" }?.displayBankName ?: "ICICI Bank"
     val flatAccount = bankRules.firstOrNull { it.targetLedger == "Flat Expense" }?.displayBankName ?: "Kotak Mahindra Bank"
@@ -212,6 +215,7 @@ fun FinanceScreen(
                                 formAmount = ""
                                 formCategory = "Electricity"
                                 formBillingMonth = group.monthKey
+                                formNote = ""
                                 showAddToMonthDialog = true
                             }) {
                                 Text("+ Add to ${group.label}")
@@ -238,6 +242,13 @@ fun FinanceScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        if (txn.note.isNotBlank()) {
+                                            Text(
+                                                "Note: ${txn.note}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                     Text("₹${txn.amount.toInt()}", fontWeight = FontWeight.Bold)
                                 }
@@ -251,6 +262,7 @@ fun FinanceScreen(
                                         formAmount = txn.amount.toInt().toString()
                                         formCategory = txn.category
                                         formBillingMonth = txn.billingMonth
+                                        formNote = txn.note
                                     }) { Text("Edit") }
                                     TextButton(onClick = { viewModel.deleteTransaction(txn.id) }) {
                                         Text("Remove")
@@ -304,13 +316,26 @@ fun FinanceScreen(
                         singleLine = true
                     )
                     OutlinedTextField(value = formCategory, onValueChange = { formCategory = it }, label = { Text("Category") }, singleLine = true)
+                    OutlinedTextField(
+                        value = formNote,
+                        onValueChange = { formNote = it },
+                        label = { Text("Small Note (optional)") },
+                        maxLines = 3
+                    )
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     val amt = formAmount.toDoubleOrNull()
                     if (amt != null && amt > 0 && formMerchant.isNotBlank()) {
-                        viewModel.addExpenseToMonth(formMerchant, amt, formLedger, formCategory.ifBlank { "Other" }, selectedMonthKey!!)
+                        viewModel.addExpenseToMonth(
+                            merchant = formMerchant,
+                            amount = amt,
+                            ledger = formLedger,
+                            category = formCategory.ifBlank { "Other" },
+                            billingMonth = selectedMonthKey!!,
+                            note = formNote
+                        )
                         showAddToMonthDialog = false
                     }
                 }) { Text("Save") }
@@ -329,6 +354,12 @@ fun FinanceScreen(
                     OutlinedTextField(value = formAmount, onValueChange = { formAmount = it }, label = { Text("Amount (₹)") }, singleLine = true)
                     OutlinedTextField(value = formCategory, onValueChange = { formCategory = it }, label = { Text("Category") }, singleLine = true)
                     OutlinedTextField(value = formBillingMonth, onValueChange = { formBillingMonth = it }, label = { Text("Billing Month (YYYY-MM)") }, singleLine = true)
+                    OutlinedTextField(
+                        value = formNote,
+                        onValueChange = { formNote = it },
+                        label = { Text("Small Note (optional)") },
+                        maxLines = 3
+                    )
                 }
             },
             confirmButton = {
@@ -342,6 +373,7 @@ fun FinanceScreen(
                                 amount = amt,
                                 category = formCategory.trim().ifBlank { current.category },
                                 billingMonth = formBillingMonth.trim().ifBlank { current.billingMonth },
+                                note = formNote.trim(),
                                 pendingCategorySelection = false
                             )
                         )
@@ -365,13 +397,16 @@ fun FinanceLedgerNoteScreen(
     var monthFilter by remember { mutableStateOf<String?>(null) }
     var showChangeAccount by remember { mutableStateOf(false) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
-    var expandedCategory by remember { mutableStateOf<String?>(null) }
+    var categoryExpansionOverrides by remember { mutableStateOf(mapOf<String, Boolean>()) }
     var pendingDeleteCategory by remember { mutableStateOf<CategoryBreakdownRow?>(null) }
+    var editingNoteTxn by remember { mutableStateOf<TransactionEntity?>(null) }
+    var noteDraft by remember { mutableStateOf("") }
 
     var newCategory by remember { mutableStateOf("") }
     var newAmount by remember { mutableStateOf("") }
     var newMerchant by remember { mutableStateOf("") }
     var newBillingMonth by remember { mutableStateOf("") }
+    var newNote by remember { mutableStateOf("") }
 
     val linkedBank = bankRules.firstOrNull { it.targetLedger == ledger }?.displayBankName
         ?: if (ledger == "Personal Expense") "ICICI Bank" else "Kotak Mahindra Bank"
@@ -450,6 +485,7 @@ fun FinanceLedgerNoteScreen(
                             newAmount = ""
                             newMerchant = ""
                             newBillingMonth = monthFilter ?: LocalDate.now().toString().take(7)
+                            newNote = ""
                             showAddCategoryDialog = true
                         }) {
                             Icon(Icons.Outlined.Add, contentDescription = "Add category spending")
@@ -460,18 +496,20 @@ fun FinanceLedgerNoteScreen(
                         Text("No expenses logged for this period. Tap + Add to add category-wise spending.")
                     } else {
                         breakdown.forEachIndexed { idx, row ->
-                            val isExpanded = expandedCategory == row.category
                             val categoryTxns = scopedTransactions.filter {
                                 val resolved = if (it.pendingCategorySelection) "Uncategorized" else it.category
                                 resolved == row.category
+                            }
+                            val hasWrittenNotes = categoryTxns.any { it.note.isNotBlank() }
+                            val isExpanded = categoryExpansionOverrides[row.category] ?: hasWrittenNotes
+                            val toggleCategory = {
+                                categoryExpansionOverrides = categoryExpansionOverrides + (row.category to !isExpanded)
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable {
-                                            expandedCategory = if (isExpanded) null else row.category
-                                        },
+                                        .clickable { toggleCategory() },
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -485,9 +523,7 @@ fun FinanceLedgerNoteScreen(
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("₹${row.total.toInt()}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                        IconButton(onClick = {
-                                            expandedCategory = if (isExpanded) null else row.category
-                                        }) {
+                                        IconButton(onClick = { toggleCategory() }) {
                                             Icon(
                                                 imageVector = if (isExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                                                 contentDescription = if (isExpanded) "Collapse" else "Expand"
@@ -508,7 +544,11 @@ fun FinanceLedgerNoteScreen(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(start = 12.dp),
+                                                .clickable {
+                                                    editingNoteTxn = txn
+                                                    noteDraft = txn.note
+                                                }
+                                                .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
@@ -519,9 +559,33 @@ fun FinanceLedgerNoteScreen(
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                                if (txn.note.isNotBlank()) {
+                                                    Text(
+                                                        "Note: ${txn.note}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        "Tap to add small note",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontStyle = FontStyle.Italic,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                             }
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Text("₹${txn.amount.toInt()}", fontWeight = FontWeight.Medium)
+                                                IconButton(onClick = {
+                                                    editingNoteTxn = txn
+                                                    noteDraft = txn.note
+                                                }) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.EditNote,
+                                                        contentDescription = "Add or edit note for ${txn.merchant}",
+                                                        tint = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
                                                 IconButton(onClick = { viewModel.deleteTransaction(txn.id) }) {
                                                     Icon(
                                                         imageVector = Icons.Outlined.Delete,
@@ -582,6 +646,12 @@ fun FinanceLedgerNoteScreen(
                         label = { Text("Billing Month (YYYY-MM)") },
                         singleLine = true
                     )
+                    OutlinedTextField(
+                        value = newNote,
+                        onValueChange = { newNote = it },
+                        label = { Text("Small Note (optional)") },
+                        maxLines = 3
+                    )
                 }
             },
             confirmButton = {
@@ -595,13 +665,61 @@ fun FinanceLedgerNoteScreen(
                             amount = amt,
                             ledger = ledger,
                             category = cat,
-                            billingMonth = month
+                            billingMonth = month,
+                            note = newNote
                         )
                         showAddCategoryDialog = false
                     }
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { showAddCategoryDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (editingNoteTxn != null) {
+        val targetTxn = editingNoteTxn!!
+        AlertDialog(
+            onDismissRequest = { editingNoteTxn = null },
+            title = { Text("Transaction Note") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${targetTxn.merchant} · ₹${targetTxn.amount.toInt()} (${targetTxn.category})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = noteDraft,
+                        onValueChange = { noteDraft = it },
+                        label = { Text("Write a small note") },
+                        placeholder = { Text("e.g., Split with roommate / cash paid") },
+                        maxLines = 4
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.updateTransactionNote(targetTxn, noteDraft)
+                    if (noteDraft.isNotBlank()) {
+                        val targetCategory = if (targetTxn.pendingCategorySelection) "Uncategorized" else targetTxn.category
+                        categoryExpansionOverrides = categoryExpansionOverrides + (targetCategory to true)
+                    }
+                    editingNoteTxn = null
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (targetTxn.note.isNotBlank()) {
+                        TextButton(onClick = {
+                            viewModel.updateTransactionNote(targetTxn, "")
+                            val targetCategory = if (targetTxn.pendingCategorySelection) "Uncategorized" else targetTxn.category
+                            categoryExpansionOverrides = categoryExpansionOverrides - targetCategory
+                            editingNoteTxn = null
+                        }) { Text("Clear") }
+                    }
+                    TextButton(onClick = { editingNoteTxn = null }) { Text("Cancel") }
+                }
+            }
         )
     }
 
@@ -617,7 +735,7 @@ fun FinanceLedgerNoteScreen(
             confirmButton = {
                 Button(onClick = {
                     viewModel.deleteLedgerCategory(ledger, targetRow.category, monthFilter)
-                    if (expandedCategory == targetRow.category) expandedCategory = null
+                    categoryExpansionOverrides = categoryExpansionOverrides - targetRow.category
                     pendingDeleteCategory = null
                 }) { Text("Delete") }
             },
